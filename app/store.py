@@ -1,0 +1,65 @@
+"""向量库封装：Chroma 的增删查。
+
+为什么封装一层而不是直接在业务代码里调 chromadb：
+1. 换向量库（如生产换 pgvector/Milvus）只改这个文件；
+2. 接口语义按业务命名（add_chunks/query），可读性好。
+"""
+import chromadb
+
+from app.config import settings
+
+_client = chromadb.PersistentClient(path=settings.chroma_dir)
+_collection = _client.get_or_create_collection(
+    name=settings.collection_name,
+    metadata={"hnsw:space": "cosine"},  # 余弦相似度，中文语义检索常用
+)
+
+
+def add_chunks(
+    chunks: list[dict],
+    vectors: list[list[float]],
+) -> None:
+    """批量写入向量块。
+
+    chunks 元素结构: {id, text, metadata:{source, section}}
+    """
+    if not chunks:
+        return
+    _collection.add(
+        ids=[c["id"] for c in chunks],
+        documents=[c["text"] for c in chunks],
+        metadatas=[c["metadata"] for c in chunks],
+        embeddings=vectors,
+    )
+
+
+def query(vector: list[float], top_k: int = 5) -> list[dict]:
+    """按向量检索最相似的 top_k 个块，返回 [{text, metadata, distance}]。
+
+    distance 是余弦距离：越小越相似。
+    """
+    result = _collection.query(
+        query_embeddings=[vector],
+        n_results=min(top_k, _collection.count() or 1),
+        include=["documents", "metadatas", "distances"],
+    )
+    hits: list[dict] = []
+    docs = result.get("documents", [[]])[0]
+    metas = result.get("metadatas", [[]])[0]
+    dists = result.get("distances", [[]])[0]
+    for text, meta, dist in zip(docs, metas, dists):
+        hits.append({"text": text, "metadata": meta, "distance": dist})
+    return hits
+
+
+def delete_by_source(source: str) -> None:
+    """按来源文件删除所有块——同名文档重新入库前调用，保证幂等。
+
+    对应你熟悉的「接口幂等」思路：重复推送同一份 SOP 不会产生脏数据。
+    """
+    _collection.delete(where={"source": source})
+
+
+def count() -> int:
+    """当前库内块总数。"""
+    return _collection.count()
