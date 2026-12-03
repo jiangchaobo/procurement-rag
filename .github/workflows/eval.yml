@@ -1,0 +1,33 @@
+name: RAG 评测门禁
+
+# 每次 push / PR 跑 Mock 评测，低于通过线则阻断合入——
+# 保证「改了切分/Prompt/代码」不会悄悄让检索质量退化。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 运行 Mock 评测（零 key）
+        run: python tests/evaluate.py
+
+      - name: 上传基线结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-baseline
+          path: tests/baseline.json
